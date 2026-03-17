@@ -39,7 +39,7 @@ class SimulationConfig:
     alpha: List[float] = field(default_factory=lambda: [0.25, 0.25, 0.25, 0.25])
     beta: List[float] = field(default_factory=lambda: [0.45, 0.20, 0.25, 0.10])
     demand_threshold: float = 0.46
-    match_threshold: float = 0.25
+    match_threshold: float = 0.18
 
     # 模块2参数
     gamma: List[float] = field(default_factory=lambda: [0.28, 0.22, 0.20, 0.20, 0.10])
@@ -47,8 +47,8 @@ class SimulationConfig:
     edge_low_threshold: float = 0.35
 
     # 模块3参数
-    k1: float = 0.42
-    k2: float = 0.30
+    k1: float = 0.50
+    k2: float = 0.34
     lambda1: float = 0.20
     lambda2: float = 0.08
     max_accel: float = 1.2
@@ -57,16 +57,26 @@ class SimulationConfig:
     consensus_position_scale: float = 0.012
     consensus_velocity_scale: float = 0.40
     consensus_relaxation: float = 0.82
+    assignment_update_interval: int = 6
+    topology_update_interval: int = 4
+    adaptive_tuning_window: int = 10
+    adaptive_k1_min: float = 0.30
+    adaptive_k1_max: float = 0.72
+    adaptive_k2_min: float = 0.20
+    adaptive_k2_max: float = 0.50
+    adaptive_progress_min: float = 0.08
+    adaptive_progress_max: float = 0.20
 
     # 模块4参数
     omega: List[float] = field(default_factory=lambda: [0.45, 0.20, 0.20, 0.15])
     comm_threshold: float = 0.32
     energy_threshold: float = 0.18
-    anomaly_threshold: float = 0.62
-    base_fault_prob: float = 0.015
+    anomaly_threshold: float = 0.82
+    base_fault_prob: float = 0.008
     base_link_drop_prob: float = 0.012
-    reconfig_check_interval: int = 4
+    reconfig_check_interval: int = 6
     local_reserve_agent_limit: int = 2
+    max_reconfig_ratio_per_step: float = 0.35
 
     # 环境扰动
     terrain_noise: float = 0.35
@@ -75,6 +85,7 @@ class SimulationConfig:
 
     # 输出目录
     output_root: str = "outputs"
+    trajectory_algorithm: str = "proposed_method"
 
     # 评价权重
     score_weights: Dict[str, float] = field(
@@ -115,6 +126,22 @@ class SimulationConfig:
                 reconfig_mode="none",
             ),
         }
+
+    def algorithm_labels(self) -> Dict[str, str]:
+        return {
+            "proposed_method": "Proposed (4-Module Integrated)",
+            "baseline_centralized_global_planning": "Baseline-A (Hungarian + Fixed Topology)",
+            "baseline_auction_rule_cooperation": "Baseline-B (CBBA Auction + Local Rule)",
+            "baseline_greedy_nearest": "Baseline-C (Nearest Greedy + No Reconfig)",
+        }
+
+    def algorithm_order(self) -> List[str]:
+        return [
+            "proposed_method",
+            "baseline_centralized_global_planning",
+            "baseline_auction_rule_cooperation",
+            "baseline_greedy_nearest",
+        ]
 
     def ensure_output_root(self) -> Path:
         root = Path(self.output_root)

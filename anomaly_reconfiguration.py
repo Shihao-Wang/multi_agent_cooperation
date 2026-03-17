@@ -8,6 +8,7 @@ from typing import Dict, List, Set, Tuple
 import numpy as np
 
 from config import SimulationConfig
+from consensus_coordination import mapping_matrix_for_agent
 from demand_recognition import recognize_and_build_units
 from entities import Agent, Task
 from relation_generation import generate_relations
@@ -41,11 +42,13 @@ def detect_and_reconfigure(
     triggered_agents: List[int] = []
 
     for i, agent in enumerate(agents):
-        if agent.last_z is None or agent.predicted_z is None:
+        if agent.predicted_z is None:
             residual = 0.0
         else:
-            # 异常残差：实际映射状态与预测状态偏差
-            residual = float(np.linalg.norm(agent.last_z - agent.predicted_z))
+            # 异常残差：当前实际映射状态与预测状态偏差
+            m_i = mapping_matrix_for_agent(agent, config)
+            z_actual = m_i @ agent.state_vector()
+            residual = float(np.linalg.norm(z_actual - agent.predicted_z))
         comm_indicator = 1.0 if np.mean(comm_quality_matrix[i]) < config.comm_threshold else 0.0
         energy_indicator = 1.0 if agent.normalized_energy < config.energy_threshold else 0.0
         chi = (
@@ -75,6 +78,10 @@ def detect_and_reconfigure(
         neighbors = np.where(adjacency_matrix[i] > 0)[0].tolist()
         impacted.update(neighbors)
     impacted_agents = sorted(impacted)
+    max_impacted = max(1, int(len(agents) * config.max_reconfig_ratio_per_step))
+    if len(impacted_agents) > max_impacted:
+        impacted_agents = sorted(impacted_agents, key=lambda idx: anomaly_indices.get(idx, 0.0), reverse=True)[:max_impacted]
+        impacted = set(impacted_agents)
 
     impacted_tasks = set()
     for tid, members in collaboration_units.items():

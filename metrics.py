@@ -19,10 +19,16 @@ def compute_episode_metrics(step_df: pd.DataFrame, task_df: pd.DataFrame, config
     avg_task_time = float(np.mean(completed_times)) if len(completed_times) > 0 else float(config.max_steps)
 
     avg_energy = float(step_df.groupby("agent_id")["energy_cost"].sum().mean())
-    avg_con_err = float(step_df["consensus_error"].mean())
+    avg_con_err_global = float(step_df["consensus_error_global"].mean())
+    avg_con_err_edge = float(step_df["consensus_error_edge"].mean())
+    avg_con_err = avg_con_err_edge
 
     recovery_records = step_df.loc[step_df["anomaly_recovery_time"] >= 0, "anomaly_recovery_time"].values
-    avg_recovery = float(np.mean(recovery_records)) if len(recovery_records) > 0 else float(config.max_steps)
+    anomaly_triggered = bool((step_df["anomaly_count"] > 0).any())
+    if len(recovery_records) > 0:
+        avg_recovery = float(np.mean(recovery_records))
+    else:
+        avg_recovery = float(config.max_steps) if anomaly_triggered else 0.0
 
     final_load = step_df.groupby("agent_id")["load_ratio"].last().values
     load_std = float(np.std(final_load)) if len(final_load) > 0 else 1.0
@@ -33,6 +39,8 @@ def compute_episode_metrics(step_df: pd.DataFrame, task_df: pd.DataFrame, config
         "avg_task_completion_time": avg_task_time,
         "avg_energy_consumption": avg_energy,
         "avg_consensus_error": avg_con_err,
+        "avg_consensus_error_global": avg_con_err_global,
+        "avg_consensus_error_edge": avg_con_err_edge,
         "avg_recovery_time": avg_recovery,
         "load_balance": load_balance,
     }
@@ -63,4 +71,3 @@ def compute_comprehensive_score(metric_table: pd.DataFrame, config: SimulationCo
         score += w * norm[col].values
     df["comprehensive_score"] = score
     return df
-

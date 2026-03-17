@@ -1,0 +1,5 @@
+﻿task_completion_rate,avg_task_completion_time,avg_energy_consumption,avg_consensus_error,avg_recovery_time,load_balance,algorithm,comprehensive_score,algorithm_display
+1.0,52.333333333333336,77.73131963893256,0.8184164092277065,0.0,0.9708459054584325,proposed_method,0.4957878814593753,Proposed (4-Module Integrated)
+1.0,37.27777777777778,79.77450360506073,0.8954517399931575,0.0,0.9698789545510745,baseline_centralized_global_planning,0.5290823618726931,Baseline-A (Hungarian + Fixed Topology)
+1.0,50.138888888888886,90.3050570353866,0.9408725695484765,0.0,0.9698789545510745,baseline_auction_rule_cooperation,0.24332102528878344,Baseline-B (CBBA Auction + Local Rule)
+0.9722222222222222,44.16414141414142,73.32290957153162,0.7951385194582312,0.0,0.9774864188269636,baseline_greedy_nearest,0.5868164797546342,Baseline-C (Nearest Greedy + No Reconfig)

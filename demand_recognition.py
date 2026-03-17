@@ -50,6 +50,7 @@ def recognize_and_build_units(
     collaboration_units: Dict[int, List[int]] = {}
     demand_strengths: Dict[int, float] = {}
     b1, b2, b3, b4 = config.beta
+    virtual_load = np.array([agent.load_ratio for agent in agents], dtype=float)
 
     for task_col, task in enumerate(tasks):
         if task.completed:
@@ -66,7 +67,7 @@ def recognize_and_build_units(
             match = _cosine_match(agent.ability_vector, task.requirement_vector)
             link = _link_quality(agent, task, comm_noise)
             reach = _reachability(agent, task, terrain_factor)
-            load = agent.load_ratio
+            load = float(virtual_load[i])
             # 适配度：能力匹配 + 链路 + 可达性 - 负载惩罚
             phi = b1 * match + b2 * link + b3 * reach - b4 * load
             compatibility[i, task_col] = phi
@@ -97,6 +98,7 @@ def recognize_and_build_units(
         collaboration_units[task.task_id] = selected
         for idx in selected:
             assign[idx, task_col] = 1
+            virtual_load[idx] += 1.0 / max(1, num_tasks)
 
     return DemandRecognitionResult(
         assignment_matrix=assign,

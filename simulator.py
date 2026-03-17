@@ -8,6 +8,7 @@ from typing import Dict, List, Tuple
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import linear_sum_assignment
 
 from anomaly_reconfiguration import detect_and_reconfigure
 from config import AlgorithmFlags, SimulationConfig
@@ -181,6 +182,8 @@ class LunarCooperationSimulator:
         return 0.48 * match + 0.28 * reach + 0.16 * link + 0.08 * agent.normalized_energy - 0.12 * agent.load_ratio
 
     def _make_demand_result(self, assignment: np.ndarray, tasks: List[Task]) -> DemandRecognitionResult:
+        for task in tasks:
+            task.collaborative_required = bool(task.demand_strength(self.config.alpha) >= self.config.demand_threshold)
         units = {task.task_id: np.where(assignment[:, task.task_id] > 0)[0].tolist() for task in tasks}
         demand_strengths = {task.task_id: task.demand_strength(self.config.alpha) for task in tasks}
         compatibility = np.zeros_like(assignment, dtype=float)
@@ -192,62 +195,82 @@ class LunarCooperationSimulator:
         )
 
     def _assign_tasks_centralized(self, agents: List[Agent], tasks: List[Task], terrain: float, comm_noise: float) -> DemandRecognitionResult:
+        """Baseline-A: 基于匈牙利算法的集中式全局分配。"""
         n, m = len(agents), len(tasks)
         assignment = np.zeros((n, m), dtype=int)
         active_tasks = [t for t in tasks if not t.completed]
-        active_tasks.sort(key=lambda t: t.demand_strength(self.config.alpha), reverse=True)
+        if not active_tasks:
+            return self._make_demand_result(assignment, tasks)
 
-        assigned_count = np.zeros(n, dtype=int)
+        task_slots: List[int] = []
         for task in active_tasks:
             team_size = 2 if task.demand_strength(self.config.alpha) >= self.config.demand_threshold else 1
-            utilities = []
-            for i, agent in enumerate(agents):
-                if agent.energy_level <= 1e-6:
-                    continue
-                load_penalty = 0.10 * assigned_count[i]
-                u = self._agent_task_utility(agent, task, terrain, comm_noise) - load_penalty
-                utilities.append((u, i))
-            utilities.sort(reverse=True, key=lambda x: x[0])
-            for _, i in utilities[:team_size]:
-                assignment[i, task.task_id] = 1
-                assigned_count[i] += 1
+            task_slots.extend([task.task_id] * team_size)
+        if not task_slots:
+            return self._make_demand_result(assignment, tasks)
+
+        num_slots = len(task_slots)
+        cost = np.full((n, num_slots), 1e4, dtype=float)
+        for i, agent in enumerate(agents):
+            if agent.energy_level <= 1e-6:
+                continue
+            for s_idx, task_id in enumerate(task_slots):
+                task = tasks[task_id]
+                utility = self._agent_task_utility(agent, task, terrain, comm_noise)
+                # 最大化效用等价于最小化负效用成本
+                cost[i, s_idx] = -utility + 0.10 * agent.load_ratio
+
+        row_ind, col_ind = linear_sum_assignment(cost)
+        for i, s in zip(row_ind, col_ind):
+            if cost[i, s] >= 9e3:
+                continue
+            task_id = task_slots[s]
+            assignment[i, task_id] = 1
 
         return self._make_demand_result(assignment, tasks)
 
     def _assign_tasks_auction(self, agents: List[Agent], tasks: List[Task], terrain: float, comm_noise: float) -> DemandRecognitionResult:
+        """Baseline-B: 简化CBBA(组合竞价)分配。"""
         n, m = len(agents), len(tasks)
         assignment = np.zeros((n, m), dtype=int)
-        bids: Dict[int, List[Tuple[float, int]]] = {t.task_id: [] for t in tasks if not t.completed}
-        won_count = np.zeros(n, dtype=int)
+        active_tasks = [t for t in tasks if not t.completed]
+        if not active_tasks:
+            return self._make_demand_result(assignment, tasks)
 
-        for i, agent in enumerate(agents):
-            if agent.energy_level <= 1e-6:
-                continue
-            best_bid = None
-            for task in tasks:
-                if task.completed:
+        max_bundle = 2
+        winners: Dict[int, List[int]] = {t.task_id: [] for t in active_tasks}
+        winning_bid: Dict[Tuple[int, int], float] = {}
+
+        for _ in range(3):
+            for i, agent in enumerate(agents):
+                if agent.energy_level <= 1e-6:
                     continue
-                u = self._agent_task_utility(agent, task, terrain, comm_noise) - 0.08 * won_count[i]
-                if best_bid is None or u > best_bid[0]:
-                    best_bid = (u, task.task_id)
-            if best_bid is not None:
-                bids[best_bid[1]].append((best_bid[0], i))
+                chosen = []
+                for task in active_tasks:
+                    if i in winners[task.task_id]:
+                        continue
+                    team_size = 2 if task.demand_strength(self.config.alpha) >= self.config.demand_threshold else 1
+                    if len(winners[task.task_id]) >= team_size:
+                        continue
+                    bid = self._agent_task_utility(agent, task, terrain, comm_noise) - 0.06 * len(chosen)
+                    chosen.append((bid, task.task_id))
+                chosen.sort(reverse=True, key=lambda x: x[0])
+                for bid, task_id in chosen[:max_bundle]:
+                    key = (i, task_id)
+                    if bid > winning_bid.get(key, -1e9):
+                        winning_bid[key] = bid
 
-        for task in tasks:
-            if task.completed:
-                continue
-            ranked = sorted(bids.get(task.task_id, []), reverse=True, key=lambda x: x[0])
-            team_size = 2 if task.demand_strength(self.config.alpha) >= self.config.demand_threshold else 1
-            if not ranked:
-                fallback = [
-                    (self._agent_task_utility(agent, task, terrain, comm_noise), idx)
-                    for idx, agent in enumerate(agents)
-                    if agent.energy_level > 1e-6
-                ]
-                ranked = sorted(fallback, reverse=True, key=lambda x: x[0])
-            for _, i in ranked[:team_size]:
-                assignment[i, task.task_id] = 1
-                won_count[i] += 1
+            for task in active_tasks:
+                tid = task.task_id
+                team_size = 2 if task.demand_strength(self.config.alpha) >= self.config.demand_threshold else 1
+                candidates = [(winning_bid.get((i, tid), -1e9), i) for i in range(n)]
+                candidates = [c for c in candidates if c[0] > -1e8]
+                candidates.sort(reverse=True, key=lambda x: x[0])
+                winners[tid] = [i for _, i in candidates[:team_size]]
+
+        for tid, members in winners.items():
+            for i in members:
+                assignment[i, tid] = 1
 
         return self._make_demand_result(assignment, tasks)
 
@@ -294,6 +317,59 @@ class LunarCooperationSimulator:
                 adj[i, j] = adj[j, i] = 1
         return adj
 
+    def _build_role_map_from_adjacency(self, agents: List[Agent], adjacency: np.ndarray) -> Dict[int, str]:
+        role_map: Dict[int, str] = {}
+        n = len(agents)
+        for i in range(n):
+            degree = int(np.sum(adjacency[i]))
+            if degree == 0:
+                role_map[i] = "idle"
+            elif degree >= 3 and agents[i].normalized_energy > 0.45:
+                role_map[i] = "coordinator"
+            elif agents[i].agent_type == AgentType.RELAY:
+                role_map[i] = "relay"
+            else:
+                role_map[i] = "executor"
+            agents[i].role = role_map[i]
+        return role_map
+
+    def _online_tune_gains(
+        self,
+        flags: AlgorithmFlags,
+        step: int,
+        recent_consensus: List[float],
+        recent_progress: List[float],
+        current_k1: float,
+        current_k2: float,
+        current_progress_gain: float,
+    ) -> Tuple[float, float, float]:
+        """在线参数调整：根据一致性误差与任务推进速率平衡收敛与效率。"""
+        if flags.assignment_mode != "proposed":
+            return current_k1, current_k2, current_progress_gain
+        if step < self.config.adaptive_tuning_window or step % self.config.adaptive_tuning_window != 0:
+            return current_k1, current_k2, current_progress_gain
+
+        mean_con = float(np.mean(recent_consensus[-self.config.adaptive_tuning_window :])) if recent_consensus else 0.0
+        mean_prog = float(np.mean(recent_progress[-self.config.adaptive_tuning_window :])) if recent_progress else 0.0
+
+        target_con = 0.70
+        target_prog = 0.020
+
+        if mean_con > target_con:
+            current_k1 = min(self.config.adaptive_k1_max, current_k1 + 0.03)
+            current_k2 = max(self.config.adaptive_k2_min, current_k2 - 0.02)
+        else:
+            current_k1 = max(self.config.adaptive_k1_min, current_k1 - 0.02)
+            current_k2 = min(self.config.adaptive_k2_max, current_k2 + 0.01)
+
+        if mean_prog < target_prog:
+            current_progress_gain = min(self.config.adaptive_progress_max, current_progress_gain + 0.01)
+            current_k2 = min(self.config.adaptive_k2_max, current_k2 + 0.01)
+        else:
+            current_progress_gain = max(self.config.adaptive_progress_min, current_progress_gain - 0.005)
+
+        return current_k1, current_k2, current_progress_gain
+
     def run_episode(self, algorithm_name: str, flags: AlgorithmFlags, run_idx: int, output_dir: Path) -> EpisodeOutput:
         agents = self._create_agents()
         tasks = self._create_tasks()
@@ -304,6 +380,12 @@ class LunarCooperationSimulator:
         role_records = []
         anomaly_start: Dict[int, int] = {}
         anomaly_recovery_records: List[int] = []
+        recent_consensus: List[float] = []
+        recent_progress: List[float] = []
+
+        adaptive_k1 = self.config.k1
+        adaptive_k2 = self.config.k2
+        adaptive_progress_gain = self.config.progress_gain
 
         terrain = self._terrain_factor(0)
         comm_noise = self._comm_noise(0)
@@ -315,19 +397,23 @@ class LunarCooperationSimulator:
         fixed_adj = self._build_fixed_knn_topology(agents, k=3)
         if flags.topology_mode == "fixed_knn":
             rel_res.adjacency_matrix = fixed_adj.copy()
+            rel_res.role_map = self._build_role_map_from_adjacency(agents, rel_res.adjacency_matrix)
         if flags.topology_mode == "none":
             rel_res.adjacency_matrix = np.zeros_like(rel_res.adjacency_matrix)
+            rel_res.role_map = self._build_role_map_from_adjacency(agents, rel_res.adjacency_matrix)
 
         for step in range(self.config.max_steps):
             terrain = self._terrain_factor(step)
             comm_noise = self._comm_noise(step)
             comm_quality = self._build_comm_matrix(agents, comm_noise)
+            assign_interval = 4 if flags.assignment_mode == "proposed" else self.config.assignment_update_interval
+            topo_interval = 3 if flags.topology_mode == "adaptive" and flags.assignment_mode == "proposed" else self.config.topology_update_interval
 
-            if step % 8 == 0:
+            if step % assign_interval == 0:
                 demand_res = self._assign_tasks_by_mode(agents, tasks, flags.assignment_mode, terrain, comm_noise)
                 self._update_agent_load(agents, demand_res.assignment_matrix)
 
-            if flags.topology_mode == "adaptive" and step % 6 == 0:
+            if flags.topology_mode == "adaptive" and step % topo_interval == 0:
                 rel_res = generate_relations(
                     agents,
                     demand_res.collaboration_units,
@@ -337,8 +423,10 @@ class LunarCooperationSimulator:
                 )
             elif flags.topology_mode == "fixed_knn":
                 rel_res.adjacency_matrix = fixed_adj.copy()
+                rel_res.role_map = self._build_role_map_from_adjacency(agents, rel_res.adjacency_matrix)
             else:
                 rel_res.adjacency_matrix = np.zeros_like(rel_res.adjacency_matrix)
+                rel_res.role_map = self._build_role_map_from_adjacency(agents, rel_res.adjacency_matrix)
 
             self._inject_random_events(agents, rel_res.adjacency_matrix, step)
             con_res = run_consensus_step(
@@ -350,6 +438,21 @@ class LunarCooperationSimulator:
                 comm_quality_matrix=comm_quality,
                 config=self.config,
                 use_consensus_control=(flags.control_mode == "consensus"),
+                k1_gain=adaptive_k1,
+                k2_gain=adaptive_k2,
+                progress_gain=adaptive_progress_gain,
+            )
+            recent_consensus.append(con_res.consensus_error)
+            recent_progress.append(float(np.mean(list(con_res.task_progress_delta.values()))))
+
+            adaptive_k1, adaptive_k2, adaptive_progress_gain = self._online_tune_gains(
+                flags=flags,
+                step=step,
+                recent_consensus=recent_consensus,
+                recent_progress=recent_progress,
+                current_k1=adaptive_k1,
+                current_k2=adaptive_k2,
+                current_progress_gain=adaptive_progress_gain,
             )
             self._update_task_times(tasks, step)
 
@@ -418,10 +521,15 @@ class LunarCooperationSimulator:
                         "energy_cost": float(con_res.energy_consumptions.get(i, 0.0)),
                         "load_ratio": float(agent.load_ratio),
                         "consensus_error": con_res.consensus_error,
+                        "consensus_error_global": con_res.consensus_error_global,
+                        "consensus_error_edge": con_res.consensus_error_edge,
                         "anomaly_count": anomaly_count,
                         "anomaly_recovery_time": int(anomaly_recovery_records[-1]) if anomaly_recovery_records else -1,
                         "terrain_factor": terrain,
                         "comm_noise": comm_noise,
+                        "k1_gain": adaptive_k1,
+                        "k2_gain": adaptive_k2,
+                        "progress_gain": adaptive_progress_gain,
                     }
                 )
 
